@@ -1,12 +1,15 @@
 import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flareir/core/calibration_solver.dart';
+import 'package:flareir/core/calibration_store.dart';
 import 'package:flareir/core/color_palette.dart';
 import 'package:flareir/core/orientation_mapper.dart';
 import 'package:flareir/core/radiometry_engine.dart';
 import 'package:flareir/core/thermal_filter.dart';
 import 'package:flareir/core/thermal_frame.dart';
+import 'package:flareir/ui/thermal_viewport.dart';
 
 Uint8List _buildSyntheticFrame({
   required double sceneTempK,
@@ -164,5 +167,164 @@ void main() {
         expect(back[1], closeTo(0.71, 1e-5));
       }
     }
+  });
+
+  test('Export spec preserves aspect ratios, colorbar rule, and even dimensions', () {
+    final landPhoto = computeExportSpec(
+      rotDeg: 0,
+      mirror: false,
+      viewMode: ThermalViewMode.msx,
+      swapPip: false,
+      hasVisible: true,
+      showColorbar: true,
+      isPhoto: true,
+    );
+    expect(landPhoto.frameW / landPhoto.frameH, closeTo(4 / 3, 1e-6));
+    expect(landPhoto.includeColorbar, isTrue);
+    expect(landPhoto.outputW.isEven, isTrue);
+    expect(landPhoto.outputH.isEven, isTrue);
+    expect(landPhoto.outputW, greaterThan(landPhoto.outputH));
+
+    final landClean = computeExportSpec(
+      rotDeg: 0,
+      mirror: false,
+      viewMode: ThermalViewMode.thermal,
+      swapPip: false,
+      hasVisible: true,
+      showColorbar: false,
+      isPhoto: true,
+    );
+    expect(landClean.includeColorbar, isFalse);
+    expect(landClean.outputW, 1280);
+    expect(landClean.outputH, 960);
+
+    final visOnly = computeExportSpec(
+      rotDeg: 90,
+      mirror: false,
+      viewMode: ThermalViewMode.visible,
+      swapPip: false,
+      hasVisible: true,
+      showColorbar: true,
+      isPhoto: false,
+    );
+    expect(visOnly.includeColorbar, isFalse);
+    expect(visOnly.outputW, 720);
+    expect(visOnly.outputH, 960);
+
+    final splitLand = computeExportSpec(
+      rotDeg: 0,
+      mirror: false,
+      viewMode: ThermalViewMode.split,
+      swapPip: false,
+      hasVisible: true,
+      showColorbar: true,
+      isPhoto: false,
+    );
+    expect(splitLand.splitSideBySide, isFalse);
+    expect(splitLand.outputW.isEven, isTrue);
+    expect(splitLand.outputH.isEven, isTrue);
+
+    final splitPort = computeExportSpec(
+      rotDeg: 90,
+      mirror: false,
+      viewMode: ThermalViewMode.split,
+      swapPip: false,
+      hasVisible: true,
+      showColorbar: true,
+      isPhoto: false,
+    );
+    expect(splitPort.splitSideBySide, isTrue);
+    expect(splitPort.outputW.isEven, isTrue);
+    expect(splitPort.outputH.isEven, isTrue);
+  });
+
+  test('placeMarkerPill stays inside frame, flips off edges, and avoids overlaps', () {
+    const frame = Rect.fromLTWH(20, 20, 400, 300);
+    const sz = Size(64, 14);
+    final placed = <Rect>[];
+
+    // Near top edge: must flip below anchor and stay inside frame.deflate(4)
+    final hot = placeMarkerPill(
+      anchor: const Offset(200, 22),
+      textSize: sz,
+      frameBounds: frame,
+      placedRects: placed,
+      preferAbove: true,
+    );
+    expect(hot.top, greaterThanOrEqualTo(frame.top + 4));
+    expect(hot.right, lessThanOrEqualTo(frame.right - 4));
+    expect(hot.bottom, lessThanOrEqualTo(frame.bottom - 4));
+    placed.add(hot);
+
+    // Cold marker right next to hot marker: must not overlap hot pill
+    final cold = placeMarkerPill(
+      anchor: const Offset(205, 24),
+      textSize: sz,
+      frameBounds: frame,
+      placedRects: placed,
+      preferAbove: false,
+    );
+    expect(cold.overlaps(hot), isFalse);
+    expect(cold.left, greaterThanOrEqualTo(frame.left + 4));
+    expect(cold.right, lessThanOrEqualTo(frame.right - 4));
+    expect(cold.bottom, lessThanOrEqualTo(frame.bottom - 4));
+
+    // Near right edge: must flip left of anchor
+    final rightEdge = placeMarkerPill(
+      anchor: Offset(frame.right - 10, 150),
+      textSize: sz,
+      frameBounds: frame,
+      placedRects: const [],
+      preferAbove: true,
+    );
+    expect(rightEdge.right, lessThanOrEqualTo(frame.right - 4));
+    expect(rightEdge.left, lessThan(frame.right - 10));
+  });
+
+  test('SceneOverlayOptions separates capture defaults from live store', () {
+    final store = CalibrationStore();
+    store.showPip = false;
+    store.showCenterMarker = false;
+    store.showHotColdMarkers = false;
+
+    final live = SceneOverlayOptions.fromLiveStore(store);
+    final cap = SceneOverlayOptions.fromCaptureStore(store);
+
+    expect(live.showPip, isFalse);
+    expect(live.showCenterMarker, isFalse);
+    expect(live.showHotColdMarkers, isFalse);
+    expect(live.roundedCorners, isTrue);
+
+    expect(cap.showColorbar, isTrue);
+    expect(cap.showPip, isTrue);
+    expect(cap.showCenterMarker, isTrue);
+    expect(cap.showHotColdMarkers, isTrue);
+    expect(cap.showSpots, isTrue);
+    expect(cap.roundedCorners, isFalse);
+  });
+
+  test('computeLivePipRect docks in left gutter when wide, insets when narrow', () {
+    // Ultrawide phone landscape: plenty of room to the left of the 4:3 frame.
+    final docked = computeLivePipRect(
+      viewportSize: const Size(905, 369),
+      drawn: const Rect.fromLTWH(187, 14, 455, 341),
+      pad: 14,
+      rotDeg: 0,
+    );
+    expect(docked.left, 14);
+    expect(docked.right, lessThanOrEqualTo(187 - 12));
+    expect(docked.width / docked.height, closeTo(4 / 3, 1e-4));
+
+    // Narrow portrait viewport: falls back to bottom-right corner inset.
+    const narrowDrawn = Rect.fromLTWH(8, 120, 320, 426);
+    final inset = computeLivePipRect(
+      viewportSize: const Size(400, 700),
+      drawn: narrowDrawn,
+      pad: 8,
+      rotDeg: 90,
+    );
+    expect(inset.left, greaterThan(narrowDrawn.left));
+    expect(inset.right, closeTo(narrowDrawn.right - 10, 1e-4));
+    expect(inset.bottom, closeTo(narrowDrawn.bottom - 10, 1e-4));
   });
 }

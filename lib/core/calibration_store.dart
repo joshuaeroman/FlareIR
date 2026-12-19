@@ -42,7 +42,14 @@ class CalibrationStore extends ChangeNotifier {
   bool showCenterMarker = true;
   bool showHotColdMarkers = true;
   bool showPip = true;
+  bool captureShowColorbar = true;
+  bool captureShowPip = true;
+  bool captureShowCenterMarker = true;
+  bool captureShowHotColdMarkers = true;
+  bool captureShowSpots = true;
+  bool captureRoundedCorners = false;
   bool saveRawBundle = true;
+  bool saveLocation = true;
   bool recordMicAudio = true;
 
   double emissivity = 0.95;
@@ -106,7 +113,14 @@ class CalibrationStore extends ChangeNotifier {
     showCenterMarker = p.getBool('show_center') ?? true;
     showHotColdMarkers = p.getBool('show_hot_cold') ?? true;
     showPip = p.getBool('show_pip') ?? true;
+    captureShowColorbar = p.getBool('capture_colorbar') ?? true;
+    captureShowPip = p.getBool('capture_pip') ?? true;
+    captureShowCenterMarker = p.getBool('capture_center') ?? true;
+    captureShowHotColdMarkers = p.getBool('capture_hot_cold') ?? true;
+    captureShowSpots = p.getBool('capture_spots') ?? true;
+    captureRoundedCorners = p.getBool('capture_rounded') ?? false;
     saveRawBundle = p.getBool('save_raw_bundle') ?? true;
+    saveLocation = p.getBool('save_location') ?? true;
     recordMicAudio = p.getBool('record_mic') ?? true;
     emissivity = p.getDouble('emissivity') ?? 0.95;
     reflectedTempC = p.getDouble('bg_temp_c') ?? 22.0;
@@ -149,7 +163,14 @@ class CalibrationStore extends ChangeNotifier {
       p.setBool('show_center', showCenterMarker);
       p.setBool('show_hot_cold', showHotColdMarkers);
       p.setBool('show_pip', showPip);
+      p.setBool('capture_colorbar', captureShowColorbar);
+      p.setBool('capture_pip', captureShowPip);
+      p.setBool('capture_center', captureShowCenterMarker);
+      p.setBool('capture_hot_cold', captureShowHotColdMarkers);
+      p.setBool('capture_spots', captureShowSpots);
+      p.setBool('capture_rounded', captureRoundedCorners);
       p.setBool('save_raw_bundle', saveRawBundle);
+      p.setBool('save_location', saveLocation);
       p.setBool('record_mic', recordMicAudio);
       p.setDouble('emissivity', emissivity);
       p.setDouble('bg_temp_c', reflectedTempC);

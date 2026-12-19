@@ -3,9 +3,9 @@ import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'core/calibration_store.dart';
+import 'core/orientation_mapper.dart';
 import 'core/thermal_frame.dart';
 import 'core/render_worker.dart';
 import 'core/thermal_renderer.dart';
@@ -69,11 +69,15 @@ class FlareHomePage extends StatefulWidget {
 }
 
 class _FlareHomePageState extends State<FlareHomePage> {
-  final _captureKey = GlobalKey();
   final _wizardKey = GlobalKey<CalibrationWizardSheetState>();
   final _worker = RenderWorker();
   final _recorder = CrossPlatformVideoRecorder();
   final _frameTick = ValueNotifier<int>(0);
+  ExportSpec? _recordingSpec;
+  SceneOverlayOptions? _recordingOverlays;
+  Color _recordingPrimaryColor = const Color(0xFFFFB74D);
+  bool _exportingVideoFrame = false;
+  bool _locationPrompted = false;
 
   late CameraBackend _backend;
 
@@ -110,7 +114,7 @@ class _FlareHomePageState extends State<FlareHomePage> {
 
   // Settings drawer stays hidden by default until user taps Settings
   bool _desktopDrawerOpen = false;
-  int _activeDrawerTab = 0; // 0=Palette, 1=Fusion, 2=Settings
+  int _activeDrawerTab = 0; // 0=Palette, 1=Fusion, 2=Capture, 3=More
 
   @override
   void initState() {
@@ -232,63 +236,116 @@ class _FlareHomePageState extends State<FlareHomePage> {
     setState(() {});
   }
 
-  Future<ui.Image?> _snapshotViewport() async {
-    final boundary = _captureKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-    if (boundary == null) return null;
-    return boundary.toImage(pixelRatio: 2.0);
-  }
-
   Future<void> _capturePhoto() async {
+    if (_mainImage == null || _lastRender == null) {
+      _toast('No thermal frame ready');
+      return;
+    }
+    if (Platform.isAndroid && widget.store.saveLocation && !_locationPrompted) {
+      _locationPrompted = true;
+      await MediaExporter.requestLocationPermission();
+    }
+    if (!mounted) return;
+    final mainImg = _mainImage;
+    final rr = _lastRender;
+    if (mainImg == null || rr == null) {
+      _toast('No thermal frame ready');
+      return;
+    }
     setState(() => _flashOn = true);
     Future<void>.delayed(const Duration(milliseconds: 140), () {
       if (mounted) setState(() => _flashOn = false);
     });
-    final img = await _snapshotViewport();
-    if (img == null) {
-      _toast('No thermal frame ready');
-      return;
-    }
+    final primaryColor = Theme.of(context).colorScheme.primary;
+    final rot = OrientationMapper.computeRotationCw(
+      widget.store.baseMountDeg,
+      _displayRotDeg,
+      widget.store.selfieMirror,
+    );
+    final spec = computeExportSpec(
+      rotDeg: rot,
+      mirror: widget.store.selfieMirror,
+      viewMode: widget.store.viewMode,
+      swapPip: _swapPip,
+      hasVisible: _visImage != null,
+      showColorbar: widget.store.captureShowColorbar,
+      isPhoto: true,
+    );
+    final overlays = SceneOverlayOptions.fromCaptureStore(widget.store);
+    final img = await renderThermalExportImage(
+      mainImage: mainImg,
+      visibleImage: _visImage,
+      renderOutput: rr,
+      store: widget.store,
+      spec: spec,
+      overlays: overlays,
+      rangeLocked: _rangeLocked,
+      spots: _spots,
+      primaryColor: primaryColor,
+    );
     final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
     final w = img.width, h = img.height;
     img.dispose();
     if (bd == null) return;
-    final msg = await MediaExporter.savePhoto(
+    final err = await MediaExporter.savePhoto(
       rgbaBytes: bd.buffer.asUint8List(),
       width: w,
       height: h,
       frame: _lastFrame,
-      render: _lastRender,
+      render: rr,
       store: widget.store,
     );
-    _toast(msg);
+    if (err != null) _toast(err);
   }
 
   Future<void> _toggleRecord() async {
     if (_recorder.isRecording) {
       _recTimer?.cancel();
-      final msg = await _recorder.stop();
+      _recordingSpec = null;
+      _recordingOverlays = null;
+      await _recorder.stop();
       setState(() {});
-      if (msg != null) _toast(msg);
       return;
     }
-    final img = await _snapshotViewport();
-    if (img == null) {
+    if (_mainImage == null || _lastRender == null) {
       _toast('No live frame to record');
       return;
     }
-    final w = (img.width.clamp(320, 1280) ~/ 2) * 2;
-    final h = (img.height.clamp(240, 1280) ~/ 2) * 2;
-    img.dispose();
+    if (Platform.isAndroid && widget.store.saveLocation && !_locationPrompted) {
+      _locationPrompted = true;
+      await MediaExporter.requestLocationPermission();
+    }
+    if (!mounted) return;
+    final rot = OrientationMapper.computeRotationCw(
+      widget.store.baseMountDeg,
+      _displayRotDeg,
+      widget.store.selfieMirror,
+    );
+    final spec = computeExportSpec(
+      rotDeg: rot,
+      mirror: widget.store.selfieMirror,
+      viewMode: widget.store.viewMode,
+      swapPip: _swapPip,
+      hasVisible: _visImage != null,
+      showColorbar: widget.store.captureShowColorbar,
+      isPhoto: false,
+    );
+    final overlays = SceneOverlayOptions.fromCaptureStore(widget.store);
+    final primaryColor = Theme.of(context).colorScheme.primary;
 
     final ok = await _recorder.start(
-      width: w,
-      height: h,
+      width: spec.outputW,
+      height: spec.outputH,
       requestAudio: widget.store.recordMicAudio,
+      includeLocation: widget.store.saveLocation,
     );
     if (!ok) {
       _toast('Could not start video recording');
       return;
     }
+    _recordingSpec = spec;
+    _recordingOverlays = overlays;
+    _recordingPrimaryColor = primaryColor;
     _recTimer?.cancel();
     _recTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (mounted) setState(() {});
@@ -298,14 +355,33 @@ class _FlareHomePageState extends State<FlareHomePage> {
   }
 
   Future<void> _pushCapturedVideoFrame() async {
-    final boundary = _captureKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-    if (boundary == null) return;
-    final img = await boundary.toImage(pixelRatio: 1.0);
-    final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
-    final w = img.width, h = img.height;
-    img.dispose();
-    if (bd != null) {
-      await _recorder.pushRgbaFrame(bd.buffer.asUint8List(), w, h);
+    final mainImg = _mainImage;
+    final rr = _lastRender;
+    final spec = _recordingSpec;
+    final overlays = _recordingOverlays;
+    if (mainImg == null || rr == null || spec == null || overlays == null) return;
+    if (_exportingVideoFrame) return;
+    _exportingVideoFrame = true;
+    try {
+      final img = await renderThermalExportImage(
+        mainImage: mainImg,
+        visibleImage: _visImage,
+        renderOutput: rr,
+        store: widget.store,
+        spec: spec,
+        overlays: overlays,
+        rangeLocked: _rangeLocked,
+        spots: _spots,
+        primaryColor: _recordingPrimaryColor,
+      );
+      final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final w = img.width, h = img.height;
+      img.dispose();
+      if (bd != null) {
+        await _recorder.pushRgbaFrame(bd.buffer.asUint8List(), w, h);
+      }
+    } finally {
+      _exportingVideoFrame = false;
     }
   }
 
@@ -344,7 +420,6 @@ class _FlareHomePageState extends State<FlareHomePage> {
     final isWide = MediaQuery.sizeOf(context).width >= 900;
 
     final viewport = RepaintBoundary(
-      key: _captureKey,
       child: ValueListenableBuilder<int>(
         valueListenable: _frameTick,
         builder: (context, _, _) => ThermalViewport(
@@ -778,9 +853,10 @@ class _FlareHomePageState extends State<FlareHomePage> {
           child: SegmentedButton<int>(
             showSelectedIcon: false,
             segments: const [
-              ButtonSegment(value: 0, label: Text('Palette')),
-              ButtonSegment(value: 1, label: Text('Fusion')),
-              ButtonSegment(value: 2, label: Text('More')),
+              ButtonSegment(value: 0, label: Text('Palette', style: TextStyle(fontSize: 12))),
+              ButtonSegment(value: 1, label: Text('Fusion', style: TextStyle(fontSize: 12))),
+              ButtonSegment(value: 2, label: Text('Capture', style: TextStyle(fontSize: 12))),
+              ButtonSegment(value: 3, label: Text('More', style: TextStyle(fontSize: 12))),
             ],
             selected: {_activeDrawerTab},
             onSelectionChanged: (s) => setState(() => _activeDrawerTab = s.first),
@@ -792,6 +868,7 @@ class _FlareHomePageState extends State<FlareHomePage> {
             child: switch (_activeDrawerTab) {
               0 => PaletteStrip(store: widget.store, onChanged: _reRenderCurrent),
               1 => FusionControls(store: widget.store, onChanged: _reRenderCurrent),
+              2 => CaptureControls(store: widget.store, onChanged: _reRenderCurrent),
               _ => SettingsControls(
                   store: widget.store,
                   onChanged: _reRenderCurrent,
@@ -935,9 +1012,10 @@ class _FlareHomePageState extends State<FlareHomePage> {
           child: SegmentedButton<int>(
             showSelectedIcon: false,
             segments: const [
-              ButtonSegment(value: 0, label: Text('Palette')),
-              ButtonSegment(value: 1, label: Text('Fusion')),
-              ButtonSegment(value: 2, label: Text('More')),
+              ButtonSegment(value: 0, label: Text('Palette', style: TextStyle(fontSize: 12))),
+              ButtonSegment(value: 1, label: Text('Fusion', style: TextStyle(fontSize: 12))),
+              ButtonSegment(value: 2, label: Text('Capture', style: TextStyle(fontSize: 12))),
+              ButtonSegment(value: 3, label: Text('More', style: TextStyle(fontSize: 12))),
             ],
             selected: {_activeDrawerTab},
             onSelectionChanged: (s) {
@@ -952,6 +1030,7 @@ class _FlareHomePageState extends State<FlareHomePage> {
             child: switch (_activeDrawerTab) {
               0 => PaletteStrip(store: widget.store, onChanged: refresh),
               1 => FusionControls(store: widget.store, onChanged: refresh),
+              2 => CaptureControls(store: widget.store, onChanged: refresh),
               _ => SettingsControls(
                   store: widget.store,
                   onChanged: refresh,

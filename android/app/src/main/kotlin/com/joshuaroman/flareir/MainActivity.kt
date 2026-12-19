@@ -18,8 +18,11 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.location.Location
+import android.location.LocationManager
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.ExifInterface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -48,9 +51,15 @@ import java.io.FileWriter
 import java.io.PrintWriter
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.CRC32
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -61,6 +70,8 @@ class MainActivity : FlutterActivity() {
         private const val CH_METHOD = "com.joshuaroman.flareir/control"
         private const val CH_EVENTS = "com.joshuaroman.flareir/frames"
         private const val REQ_AUDIO = 2001
+        private const val REQ_LOCATION = 2002
+        private const val MAX_LOC_AGE_MS = 30L * 60L * 1000L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -91,6 +102,8 @@ class MainActivity : FlutterActivity() {
     // Video recorder state
     private var pendingVideoArgs: Map<String, Any?>? = null
     private var pendingVideoResult: MethodChannel.Result? = null
+    private var pendingLocationResult: MethodChannel.Result? = null
+    @Volatile private var cachedLocation: Location? = null
     private val muxerLock = Object()
     private val vidRecording = AtomicBoolean(false)
     private val vidEosSent = AtomicBoolean(false)
@@ -201,19 +214,48 @@ class MainActivity : FlutterActivity() {
                     "saveJpegGallery" -> {
                         val name = call.argument<String>("name") ?: "FlareIR.jpg"
                         val bytes = call.argument<ByteArray>("bytes")
-                        result.success(bytes != null && saveJpegToGallery(name, bytes))
+                        val wantLoc = call.argument<Boolean>("includeLocation") ?: false
+                        val loc = if (wantLoc) getBestLocation() else null
+                        result.success(bytes != null && saveJpegToGallery(name, bytes, loc))
+                    }
+                    "requestLocationPermission" -> {
+                        if (hasLocationPermission()) {
+                            refreshLocationIfAllowed()
+                            result.success(true)
+                        } else {
+                            pendingLocationResult?.success(false)
+                            pendingLocationResult = result
+                            requestPermissions(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                ),
+                                REQ_LOCATION,
+                            )
+                        }
+                    }
+                    "refreshLocation" -> {
+                        refreshLocationIfAllowed()
+                        result.success(hasLocationPermission())
                     }
                     "startVideo" -> {
                         val name = call.argument<String>("name") ?: "FlareIR.mp4"
                         val w = call.argument<Int>("width") ?: 1280
                         val h = call.argument<Int>("height") ?: 960
                         val wantAudio = call.argument<Boolean>("audio") ?: false
+                        val wantLoc = call.argument<Boolean>("includeLocation") ?: false
                         if (wantAudio && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                            pendingVideoArgs = mapOf("name" to name, "width" to w, "height" to h)
+                            pendingVideoArgs = mapOf(
+                                "name" to name,
+                                "width" to w,
+                                "height" to h,
+                                "includeLocation" to wantLoc,
+                            )
                             pendingVideoResult = result
                             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AUDIO)
                         } else {
-                            result.success(startVideoInternal(name, w, h, wantAudio))
+                            val loc = if (wantLoc) getBestLocation() else null
+                            result.success(startVideoInternal(name, w, h, wantAudio, loc))
                         }
                     }
                     "pushVideoFrame" -> {
@@ -240,14 +282,28 @@ class MainActivity : FlutterActivity() {
             pendingVideoArgs = null
             pendingVideoResult = null
             if (args != null && res != null) {
+                val wantLoc = args["includeLocation"] as? Boolean ?: false
+                val loc = if (wantLoc) getBestLocation() else null
                 res.success(startVideoInternal(
                     args["name"] as String,
                     args["width"] as Int,
                     args["height"] as Int,
                     granted,
+                    loc,
                 ))
             }
+        } else if (requestCode == REQ_LOCATION) {
+            val granted = hasLocationPermission()
+            if (granted) refreshLocationIfAllowed()
+            val res = pendingLocationResult
+            pendingLocationResult = null
+            res?.success(granted)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshLocationIfAllowed()
     }
 
     override fun onStop() {
@@ -526,18 +582,151 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {}
     }
 
-    private fun saveJpegToGallery(name: String, bytes: ByteArray): Boolean {
+    private fun hasLocationPermission(): Boolean =
+        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    @SuppressLint("MissingPermission")
+    private fun getBestLastKnownLocation(): Location? {
+        if (!hasLocationPermission()) return null
+        return try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val providers = linkedSetOf<String>()
+            if (Build.VERSION.SDK_INT >= 31) providers.add(LocationManager.FUSED_PROVIDER)
+            providers.add(LocationManager.GPS_PROVIDER)
+            providers.add(LocationManager.NETWORK_PROVIDER)
+            providers.add(LocationManager.PASSIVE_PROVIDER)
+            providers.addAll(lm.getProviders(true))
+
+            val now = System.currentTimeMillis()
+            var best: Location? = null
+            for (provider in providers) {
+                val loc = try { lm.getLastKnownLocation(provider) } catch (_: Exception) { null } ?: continue
+                if (now - loc.time > MAX_LOC_AGE_MS) continue
+                val curBest = best
+                if (curBest == null) {
+                    best = loc
+                } else {
+                    val ageDiff = loc.time - curBest.time
+                    if (ageDiff > 120_000L || (abs(ageDiff) <= 120_000L && loc.accuracy < curBest.accuracy)) {
+                        best = loc
+                    }
+                }
+            }
+            best
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun getBestLocation(): Location? {
+        val last = getBestLastKnownLocation()
+        val cached = cachedLocation
+        val now = System.currentTimeMillis()
+        if (cached != null && now - cached.time <= MAX_LOC_AGE_MS) {
+            if (last == null || cached.time >= last.time - 60_000L) return cached
+        }
+        return last
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun refreshLocationIfAllowed() {
+        if (!hasLocationPermission() || Build.VERSION.SDK_INT < 30) return
+        try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val provider = when {
+                Build.VERSION.SDK_INT >= 31 && lm.allProviders.contains(LocationManager.FUSED_PROVIDER) ->
+                    LocationManager.FUSED_PROVIDER
+                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                else -> return
+            }
+            lm.getCurrentLocation(provider, null, mainExecutor) { loc ->
+                if (loc != null) cachedLocation = loc
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun toExifDms(coord: Double): String {
+        var totalSec10k = (abs(coord) * 3600.0 * 10000.0).roundToLong()
+        val deg = totalSec10k / (3600L * 10000L)
+        totalSec10k -= deg * 3600L * 10000L
+        val min = totalSec10k / (60L * 10000L)
+        totalSec10k -= min * 60L * 10000L
+        return "$deg/1,$min/1,$totalSec10k/10000"
+    }
+
+    private fun formatExifOffset(nowMs: Long): String {
+        val offMin = TimeZone.getDefault().getOffset(nowMs) / 60_000
+        val sign = if (offMin >= 0) "+" else "-"
+        val absMin = abs(offMin)
+        return "%s%02d:%02d".format(Locale.US, sign, absMin / 60, absMin % 60)
+    }
+
+    private fun writeJpegExif(uri: Uri, nowMs: Long, loc: Location?) {
+        if (Build.VERSION.SDK_INT < 24) return
+        try {
+            contentResolver.openFileDescriptor(uri, "rw")?.use { fd ->
+                val exif = ExifInterface(fd.fileDescriptor)
+                val localFmt = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
+                val dt = localFmt.format(Date(nowMs))
+                val offset = formatExifOffset(nowMs)
+                val subSec = "%03d".format(Locale.US, nowMs % 1000L)
+
+                exif.setAttribute(ExifInterface.TAG_DATETIME, dt)
+                exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, dt)
+                exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, dt)
+                exif.setAttribute(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, subSec)
+                exif.setAttribute("OffsetTime", offset)
+                exif.setAttribute("OffsetTimeOriginal", offset)
+                exif.setAttribute("OffsetTimeDigitized", offset)
+                exif.setAttribute(ExifInterface.TAG_MAKE, "FlareIR")
+                exif.setAttribute(ExifInterface.TAG_SOFTWARE, "FlareIR")
+
+                if (loc != null) {
+                    exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE_REF, if (loc.latitude >= 0) "N" else "S")
+                    exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE, toExifDms(loc.latitude))
+                    exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF, if (loc.longitude >= 0) "E" else "W")
+                    exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE, toExifDms(loc.longitude))
+                    if (loc.hasAltitude()) {
+                        val altMm = (abs(loc.altitude) * 1000.0).roundToLong()
+                        exif.setAttribute(ExifInterface.TAG_GPS_ALTITUDE, "$altMm/1000")
+                        exif.setAttribute(ExifInterface.TAG_GPS_ALTITUDE_REF, if (loc.altitude >= 0) "0" else "1")
+                    }
+                    val utcDate = SimpleDateFormat("yyyy:MM:dd", Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }.format(Date(loc.time))
+                    val utcTime = SimpleDateFormat("HH/1,mm/1,ss/1", Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }.format(Date(loc.time))
+                    exif.setAttribute(ExifInterface.TAG_GPS_DATESTAMP, utcDate)
+                    exif.setAttribute(ExifInterface.TAG_GPS_TIMESTAMP, utcTime)
+                }
+                exif.saveAttributes()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "EXIF metadata write failed", e)
+        }
+    }
+
+    private fun saveJpegToGallery(name: String, bytes: ByteArray, loc: Location?): Boolean {
+        val nowMs = System.currentTimeMillis()
+        val nowSec = nowMs / 1000L
         val cv = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.DATE_TAKEN, nowMs)
+            put(MediaStore.Images.Media.DATE_ADDED, nowSec)
+            put(MediaStore.Images.Media.DATE_MODIFIED, nowSec)
             if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/FlareIR")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/FlareIR")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }
         val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv) ?: return false
         return try {
             contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
+            writeJpegExif(uri, nowMs, loc)
             if (Build.VERSION.SDK_INT >= 29) {
                 contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
             }
@@ -551,14 +740,25 @@ class MainActivity : FlutterActivity() {
     // --- Hardware H.264 MP4 + AAC-LC Mic Video Recording ---
 
     @Synchronized
-    private fun startVideoInternal(name: String, w: Int, h: Int, wantAudio: Boolean): Map<String, Any> {
+    private fun startVideoInternal(
+        name: String,
+        w: Int,
+        h: Int,
+        wantAudio: Boolean,
+        loc: Location?,
+    ): Map<String, Any> {
         if (vidRecording.get()) return mapOf("ok" to true, "audio" to audioEnabled)
         vidW = w; vidH = h; vidName = name
+        val nowMs = System.currentTimeMillis()
+        val nowSec = nowMs / 1000L
         val cv = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.DATE_TAKEN, nowMs)
+            put(MediaStore.Video.Media.DATE_ADDED, nowSec)
+            put(MediaStore.Video.Media.DATE_MODIFIED, nowSec)
             if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/FlareIR")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/FlareIR")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
         }
@@ -566,7 +766,11 @@ class MainActivity : FlutterActivity() {
             vidUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv)
                 ?: error("MediaStore insert null")
             pfd = contentResolver.openFileDescriptor(vidUri!!, "rw") ?: error("pfd null")
-            muxer = MediaMuxer(pfd!!.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = MediaMuxer(pfd!!.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
+                if (loc != null) {
+                    setLocation(loc.latitude.toFloat(), loc.longitude.toFloat())
+                }
+            }
 
             val vFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)

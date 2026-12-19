@@ -17,8 +17,17 @@ String _slug() {
 class MediaExporter {
   static const _methods = MethodChannel('com.joshuaroman.flareir/control');
 
-  /// Save upright JPEG (encoded from rendered RGBA widget snapshot) + optional raw radiometric bundle.
-  static Future<String> savePhoto({
+  static Future<bool> requestLocationPermission() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methods.invokeMethod<bool>('requestLocationPermission') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Save upright JPEG + optional raw radiometric bundle. Returns an error message on failure, or null on success.
+  static Future<String?> savePhoto({
     required Uint8List rgbaBytes,
     required int width,
     required int height,
@@ -36,7 +45,6 @@ class MediaExporter {
     );
     final jpgBytes = Uint8List.fromList(img.encodeJpg(image, quality: 95));
 
-    String? bundleNote;
     if (store.saveRawBundle && frame != null && render != null) {
       final meta = jsonEncode({
         'slug': slug,
@@ -58,19 +66,17 @@ class MediaExporter {
         if (frame.telemetry.highGainInternal != null)
           'highGainInternalRbfo': frame.telemetry.highGainInternal!.toJson(),
       });
-      final saved = await _saveRawBundle(slug, frame, meta);
-      if (saved) bundleNote = ' + raw bundle';
+      await _saveRawBundle(slug, frame, meta);
     }
 
     if (Platform.isAndroid) {
       final ok = await _methods.invokeMethod<bool>('saveJpegGallery', {
             'name': '$slug.jpg',
             'bytes': jpgBytes,
+            'includeLocation': store.saveLocation,
           }) ??
           false;
-      return ok
-          ? 'Saved Pictures/FlareIR/$slug.jpg${bundleNote ?? ''}'
-          : 'Failed to save JPEG';
+      return ok ? null : 'Failed to save JPEG';
     }
 
     // Linux desktop
@@ -78,7 +84,7 @@ class MediaExporter {
     final dir = Directory('$home/Pictures/FlareIR');
     dir.createSync(recursive: true);
     File('${dir.path}/$slug.jpg').writeAsBytesSync(jpgBytes);
-    return 'Saved ~/Pictures/FlareIR/$slug.jpg${bundleNote ?? ''}';
+    return null;
   }
 
   static Future<bool> _saveRawBundle(String slug, ThermalFrame frame, String metaJson) async {
@@ -106,7 +112,7 @@ class MediaExporter {
 }
 
 /// Cross-platform MP4 video recorder with optional microphone audio:
-///  - Android: hardware MediaCodec H.264 + AudioRecord AAC-LC -> Movies/FlareIR/*.mp4
+///  - Android: hardware MediaCodec H.264 + AudioRecord AAC-LC -> DCIM/FlareIR/*.mp4
 ///  - Linux: ffmpeg piped rawvideo + optional PulseAudio/PipeWire default mic -> ~/Videos/FlareIR/*.mp4
 class CrossPlatformVideoRecorder {
   static const _methods = MethodChannel('com.joshuaroman.flareir/control');
@@ -128,6 +134,7 @@ class CrossPlatformVideoRecorder {
     required int width,
     required int height,
     required bool requestAudio,
+    bool includeLocation = false,
   }) async {
     if (_recording) return true;
     // H.264 requires even dimensions
@@ -142,6 +149,7 @@ class CrossPlatformVideoRecorder {
         'width': w,
         'height': h,
         'audio': requestAudio,
+        'includeLocation': includeLocation,
       });
       if (res != null && res['ok'] == true) {
         _recording = true;
@@ -215,7 +223,7 @@ class CrossPlatformVideoRecorder {
     final name = _fileName;
     if (Platform.isAndroid) {
       final res = await _methods.invokeMethod<String>('stopVideo');
-      return res != null ? 'Saved Movies/FlareIR/$res' : null;
+      return res != null ? 'Saved DCIM/FlareIR/$res' : null;
     }
     final p = _ffmpeg;
     _ffmpeg = null;

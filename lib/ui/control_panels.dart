@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import '../core/calibration_store.dart';
 import '../core/color_palette.dart';
 import '../core/radiometry_engine.dart';
+import '../platform/media_exporter.dart';
 
 class PaletteStrip extends StatelessWidget {
   final CalibrationStore store;
@@ -129,6 +131,105 @@ class FusionControls extends StatelessWidget {
   }
 }
 
+class CaptureControls extends StatelessWidget {
+  final CalibrationStore store;
+  final VoidCallback onChanged;
+
+  const CaptureControls({super.key, required this.store, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'Applies to saved photos and videos only.',
+          style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+        ),
+        const SizedBox(height: 6),
+        SwitchListTile.adaptive(
+          dense: true, contentPadding: EdgeInsets.zero,
+          title: const Text('Colorbar'),
+          value: store.captureShowColorbar,
+          onChanged: (v) { store.captureShowColorbar = v; store.save(); onChanged(); },
+        ),
+        SwitchListTile.adaptive(
+          dense: true, contentPadding: EdgeInsets.zero,
+          title: const Text('Visible PiP'),
+          value: store.captureShowPip,
+          onChanged: (v) { store.captureShowPip = v; store.save(); onChanged(); },
+        ),
+        SwitchListTile.adaptive(
+          dense: true, contentPadding: EdgeInsets.zero,
+          title: const Text('Center Crosshair'),
+          value: store.captureShowCenterMarker,
+          onChanged: (v) { store.captureShowCenterMarker = v; store.save(); onChanged(); },
+        ),
+        SwitchListTile.adaptive(
+          dense: true, contentPadding: EdgeInsets.zero,
+          title: const Text('Hot / Cold Markers'),
+          value: store.captureShowHotColdMarkers,
+          onChanged: (v) { store.captureShowHotColdMarkers = v; store.save(); onChanged(); },
+        ),
+        SwitchListTile.adaptive(
+          dense: true, contentPadding: EdgeInsets.zero,
+          title: const Text('Pinned Spot Probes'),
+          value: store.captureShowSpots,
+          onChanged: (v) { store.captureShowSpots = v; store.save(); onChanged(); },
+        ),
+        SwitchListTile.adaptive(
+          dense: true, contentPadding: EdgeInsets.zero,
+          title: const Text('Rounded Corners'),
+          value: store.captureRoundedCorners,
+          onChanged: (v) { store.captureRoundedCorners = v; store.save(); onChanged(); },
+        ),
+        const Divider(height: 18),
+        SwitchListTile.adaptive(
+          dense: true, contentPadding: EdgeInsets.zero,
+          title: const Text('Save Raw Bundle with Photo'),
+          value: store.saveRawBundle,
+          onChanged: (v) { store.saveRawBundle = v; store.save(); onChanged(); },
+        ),
+        if (Platform.isAndroid)
+          SwitchListTile.adaptive(
+            dense: true, contentPadding: EdgeInsets.zero,
+            title: const Text('Save Location Metadata'),
+            value: store.saveLocation,
+            onChanged: (v) async {
+              if (!v) {
+                store.saveLocation = false;
+                store.save();
+                onChanged();
+                return;
+              }
+              final granted = await MediaExporter.requestLocationPermission();
+              store.saveLocation = granted;
+              store.save();
+              onChanged();
+              if (!granted && context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(const SnackBar(
+                    content: Text('Location permission denied'),
+                    behavior: SnackBarBehavior.floating,
+                    duration: Duration(seconds: 2),
+                  ));
+              }
+            },
+          ),
+        SwitchListTile.adaptive(
+          dense: true, contentPadding: EdgeInsets.zero,
+          title: const Text('Record Microphone Audio'),
+          value: store.recordMicAudio,
+          onChanged: (v) { store.recordMicAudio = v; store.save(); onChanged(); },
+        ),
+      ],
+    );
+  }
+}
+
 class SettingsControls extends StatelessWidget {
   final CalibrationStore store;
   final VoidCallback onChanged;
@@ -243,18 +344,6 @@ class SettingsControls extends StatelessWidget {
           title: const Text('Mirror / Selfie Flip'),
           value: store.selfieMirror,
           onChanged: (v) { store.selfieMirror = v; store.save(); onChanged(); },
-        ),
-        SwitchListTile.adaptive(
-          dense: true, contentPadding: EdgeInsets.zero,
-          title: const Text('Save Raw Bundle with Photo'),
-          value: store.saveRawBundle,
-          onChanged: (v) { store.saveRawBundle = v; store.save(); onChanged(); },
-        ),
-        SwitchListTile.adaptive(
-          dense: true, contentPadding: EdgeInsets.zero,
-          title: const Text('Record Microphone Audio'),
-          value: store.recordMicAudio,
-          onChanged: (v) { store.recordMicAudio = v; store.save(); onChanged(); },
         ),
         const SizedBox(height: 6),
         OutlinedButton.icon(

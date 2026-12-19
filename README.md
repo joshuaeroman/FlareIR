@@ -19,7 +19,7 @@ FlareIR only supports **FLIR One** USB cameras that enumerate as `0x09cb:0x1996`
 - **Separate thermal & visible streams:** Choose **Edge Fusion** (visible outlines over thermal), **Alpha Blend**, **Thermal**, **Visible**, **Picture-in-Picture**, or **Side-by-Side Split**.
 - **Noise reduction:** Motion-adaptive temporal averaging, optional edge-preserving smoothing, column destriping, and a minimum auto-span floor reduce grain on low-contrast walls.
 - **7 palettes:** `Ironbow`, `Turbo`, `Inferno`, `Arctic`, `White Hot`, `Black Hot`, and `Hot Alert` (highlights pixels above a chosen threshold).
-- **Photo & video capture:** Saves JPEGs (`Pictures/FlareIR/`) with an optional raw radiometric bundle (16-bit thermal frame, visible JPEG, JSON metadata) and MP4 videos (`Movies/FlareIR/` on Android, `~/Videos/FlareIR/` on Linux) with optional microphone audio.
+- **Photo & video capture:** Saves JPEGs and MP4 videos (`DCIM/FlareIR/` on Android so Google Photos picks them up, `~/Pictures/FlareIR/` and `~/Videos/FlareIR/` on Linux) with optional microphone audio, timestamps, Android location metadata, and a raw radiometric bundle (16-bit thermal frame, visible JPEG, JSON metadata).
 - **Spot meters:** Tap to pin up to 3 spot temperatures, see center and min/max readings, tap the colorbar to toggle `°F` / `°C`, or double-tap to hide controls.
 - **Calibration tools:**
   - **Temperature:** Point at a surface with a known temperature for a quick 1-point offset, or add a 2nd point to solve window transmission across the full range.
@@ -73,7 +73,7 @@ Compact USB thermal dongles often read several degrees warm because internal ele
 
 | Platform | Photos (JPEG) | Videos (MP4) | Raw Bundles & Diagnostics |
 |---|---|---|---|
-| Android | `Pictures/FlareIR/` | `Movies/FlareIR/` | App external files (`captures/`) |
+| Android | `DCIM/FlareIR/` | `DCIM/FlareIR/` | App external files (`captures/`) |
 | Linux | `~/Pictures/FlareIR/` | `~/Videos/FlareIR/` | `~/.local/share/flareir/` |
 
 ## Building from Source
