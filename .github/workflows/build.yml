@@ -1,0 +1,155 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Analyze & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Run unit tests
+        run: flutter test
+
+  build-android:
+    name: Build Android APK
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Stage APK artifact
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/apk/release/app-release.apk dist/FlareIR-android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flareir-android-apk
+          path: dist/FlareIR-android.apk
+
+  build-linux:
+    name: Build Linux & Flatpak
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux & Flatpak build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            libgl1-mesa-dev libglu1-mesa-dev \
+            flatpak flatpak-builder appstream
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Enable Linux desktop & install dependencies
+        run: |
+          flutter config --enable-linux-desktop --no-analytics
+          flutter pub get
+
+      - name: Build Linux release bundle
+        run: flutter build linux --release
+
+      - name: Stage portable Linux tarball
+        run: |
+          mkdir -p dist
+          tar -C build/linux/x64/release -czf dist/FlareIR-linux-x86_64.tar.gz bundle
+
+      - name: Install Freedesktop 25.08 runtime & SDK
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub \
+            org.freedesktop.Platform//25.08 \
+            org.freedesktop.Sdk//25.08
+
+      - name: Build Flatpak bundle
+        run: |
+          mkdir -p build/flatpak
+          flatpak-builder --user --force-clean --disable-rofiles-fuse \
+            --repo=build/flatpak/repo \
+            --state-dir=build/flatpak/state \
+            build/flatpak/build-dir \
+            flatpak/com.joshuaroman.FlareIR.yml
+          flatpak build-bundle \
+            build/flatpak/repo \
+            dist/com.joshuaroman.FlareIR.flatpak \
+            com.joshuaroman.FlareIR
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flareir-linux-bundle
+          path: dist/FlareIR-linux-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flareir-linux-flatpak
+          path: dist/com.joshuaroman.FlareIR.flatpak
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-android, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Rename assets with version tag & generate checksums
+        run: |
+          mkdir -p release
+          VER="${GITHUB_REF_NAME}"
+          mv artifacts/FlareIR-android.apk "release/FlareIR-${VER}-android.apk"
+          mv artifacts/com.joshuaroman.FlareIR.flatpak "release/FlareIR-${VER}-x86_64.flatpak"
+          mv artifacts/FlareIR-linux-x86_64.tar.gz "release/FlareIR-${VER}-linux-x86_64.tar.gz"
+          (cd release && sha256sum * > SHA256SUMS.txt)
+          ls -lh release
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release/*

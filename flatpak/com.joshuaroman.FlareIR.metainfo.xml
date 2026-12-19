@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.joshuaroman.FlareIR</id>
+  <name>FlareIR</name>
+  <summary>Thermal camera viewer and capture app</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Cross-platform thermal camera viewer featuring live Planck radiometry,
+      temporal denoising, MSX edge fusion, dual-camera blending, guided
+      temperature/alignment/sensor calibration, and photo/video capture with
+      microphone audio.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.joshuaroman.FlareIR.desktop</launchable>
+  <provides>
+    <binary>flareir</binary>
+  </provides>
+  <categories>
+    <category>Photography</category>
+    <category>AudioVideo</category>
+    <category>Utility</category>
+  </categories>
+</component>

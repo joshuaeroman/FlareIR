@@ -1,0 +1,38 @@
+app-id: com.joshuaroman.FlareIR
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: flareir
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --device=all
+  - --filesystem=xdg-pictures/FlareIR:create
+  - --filesystem=xdg-videos/FlareIR:create
+  - --filesystem=xdg-data/flareir:create
+
+modules:
+  - name: flareir
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/flareir /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps /app/share/metainfo
+      - cp -r bundle/* /app/flareir/
+      - chmod +x /app/flareir/flareir
+      - ln -s /app/flareir/flareir /app/bin/flareir
+      - install -Dm644 com.joshuaroman.FlareIR.desktop /app/share/applications/com.joshuaroman.FlareIR.desktop
+      - install -Dm644 com.joshuaroman.FlareIR.svg /app/share/icons/hicolor/scalable/apps/com.joshuaroman.FlareIR.svg
+      - install -Dm644 com.joshuaroman.FlareIR.metainfo.xml /app/share/metainfo/com.joshuaroman.FlareIR.metainfo.xml
+    sources:
+      - type: dir
+        path: ../build/linux/x64/release/bundle
+        dest: bundle
+      - type: file
+        path: com.joshuaroman.FlareIR.desktop
+      - type: file
+        path: com.joshuaroman.FlareIR.svg
+      - type: file
+        path: com.joshuaroman.FlareIR.metainfo.xml

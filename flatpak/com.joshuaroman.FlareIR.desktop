@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=FlareIR
+Comment=Thermal camera viewer, calibration, photo and video capture
+Exec=flareir
+Icon=com.joshuaroman.FlareIR
+Terminal=false
+Type=Application
+Categories=AudioVideo;Photography;Utility;
+Keywords=thermal;infrared;camera;temperature;radiometry;
